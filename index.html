@@ -194,7 +194,7 @@ async function openFile(file) {
   setupControls();
   osmd.cursor.reset(); osmd.cursor.show(); cursorStep = 0;
   window.scrollTo(0, 0);
-  setStatus(`読み込みました（${occ.length ? occ[0].num : 0}〜${occ.length ? occ[occ.length - 1].num : 0}小節、${notes.length}音）`);
+  setStatus(`読み込みました（${occ.length ? occ[0].num : 0}〜${occ.length ? occ[occ.length - 1].num : 0}小節、${notes.length}音）。小節をタップするとそこから再生します`);
 }
 
 function buildTimeline() {
@@ -232,7 +232,7 @@ function buildTimeline() {
     if (newOcc) {
       const rel = it.CurrentRelativeInMeasureTimestamp.RealValue * 4;
       const ts = m.ActiveTimeSignature;
-      occ.push({ num: Number.isFinite(m.MeasureNumberXML) ? m.MeasureNumberXML : m.MeasureNumber, q: q - rel, durQ: m.Duration.RealValue * 4,
+      occ.push({ num: Number.isFinite(m.MeasureNumberXML) ? m.MeasureNumberXML : m.MeasureNumber, mIdx: it.CurrentMeasureIndex, q: q - rel, durQ: m.Duration.RealValue * 4,
                  tsNum: ts ? ts.Numerator : 4, tsDen: ts ? ts.Denominator : 4, step: si });
       lastMeasure = m;
     }
@@ -482,6 +482,42 @@ for (const id of ["from", "to"]) $(id).onchange = () => {
   if (playing) { stopPlayback(false); startPlayback(null); }
   else { const r = rangeSteps(); moveCursorTo(r.startStep); }
 };
+// 楽譜の小節をタップ → そこから再生
+function measureAtPoint(clientX, clientY) {
+  const svg = $("score").querySelector("svg");
+  if (!svg || !osmd.GraphicSheet) return -1;
+  const r = svg.getBoundingClientRect(), u = 10 * osmd.Zoom;
+  const x = (clientX - r.left) / u, y = (clientY - r.top) / u;
+  let best = null, bestD = Infinity;
+  for (const staves of osmd.GraphicSheet.MeasureList) {
+    for (const gm of staves) {
+      if (!gm || !gm.PositionAndShape) continue;
+      const p = gm.PositionAndShape, ax = p.AbsolutePosition.x;
+      if (x < ax + p.BorderLeft || x > ax + p.BorderRight) continue;
+      const d = Math.abs(y - (p.AbsolutePosition.y + 2));   // 五線の中央からの距離
+      if (d < bestD) { bestD = d; best = gm; }
+    }
+  }
+  return best && bestD < 7 ? best.parentSourceMeasure.measureListIndex : -1;
+}
+$("score").addEventListener("click", e => {
+  if (!osmd || !steps.length) return;
+  const mi = measureAtPoint(e.clientX, e.clientY);
+  if (mi < 0) return;
+  const r = rangeSteps();
+  let o = occ.find(x => x.mIdx === mi && x.step >= r.startStep && x.step < r.endStep);
+  if (!o) {   // 範囲の外をタップしたら範囲を曲全体に戻す
+    o = occ.find(x => x.mIdx === mi);
+    if (!o) return;
+    const nums = occ.map(x => x.num);
+    $("from").value = Math.min(...nums); $("to").value = Math.max(...nums);
+  }
+  if (playing) stopPlayback(false);
+  pausedStep = null;
+  moveCursorTo(o.step);
+  setStatus(`${o.num}小節から再生`);
+  startPlayback(o.step);
+});
 document.addEventListener("visibilitychange", () => { if (document.hidden && playing) pausePlayback(); });
 </script>
 </body>
