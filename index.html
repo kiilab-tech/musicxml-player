@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>楽譜再生</title>
+<style>
+  :root { --ink:#222; --line:#ccc; --bg:#faf8f3; --accent:#b5452b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: -apple-system, "Hiragino Sans", sans-serif; color:var(--ink); background:#fff; }
+  #bar { position:sticky; top:0; z-index:10; background:var(--bg); border-bottom:1px solid var(--line);
+         padding:8px 12px calc(8px) 12px; padding-top:calc(8px + env(safe-area-inset-top)); }
+  .row { display:flex; flex-wrap:wrap; align-items:center; gap:8px 18px; }
+  .row + .row { margin-top:8px; }
+  .grp { display:flex; align-items:center; gap:6px; }
+  button, select, input[type=number] { font-size:17px; font-family:inherit; }
+  button { min-height:44px; min-width:44px; padding:0 14px; border:1px solid #999; background:#fff; color:var(--ink); border-radius:4px; }
+  button:disabled { opacity:.4; }
+  button.on { background:var(--ink); color:#fff; border-color:var(--ink); }
+  #play { min-width:96px; font-weight:bold; }
+  input[type=number] { width:4.2em; min-height:44px; padding:0 6px; border:1px solid #999; border-radius:4px; text-align:center; }
+  input[type=checkbox] { width:24px; height:24px; }
+  label { display:flex; align-items:center; gap:6px; font-size:17px; }
+  #file { display:none; }
+  #title { font-size:17px; font-weight:bold; max-width:40vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .small { font-size:14px; color:#666; }
+  #status { font-size:15px; color:#555; min-height:1.2em; }
+  #status.err { color:var(--accent); font-weight:bold; }
+  #score { padding:4px 0 40vh; }
+  #empty { padding:40px 20px; color:#555; font-size:17px; line-height:1.8; max-width:640px; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <div class="row">
+    <div class="grp">
+      <button id="openBtn">楽譜を開く</button>
+      <input id="file" type="file">
+      <span id="title"></span>
+    </div>
+    <div class="grp">
+      <button id="play" disabled>▶ 再生</button>
+      <button id="stop" disabled>■ 最初へ</button>
+    </div>
+    <div class="grp">
+      <span>音色</span>
+      <button id="vln" class="on">バイオリン</button>
+      <button id="pno">ピアノ</button>
+    </div>
+  </div>
+  <div class="row">
+    <div class="grp">
+      <span>テンポ ♩=</span>
+      <button id="tDown">−</button>
+      <input id="tempo" type="number" min="20" max="400" step="1" value="80">
+      <button id="tUp">＋</button>
+      <span id="tempoNote" class="small"></span>
+    </div>
+    <div class="grp">
+      <span>小節</span>
+      <input id="from" type="number" min="0" step="1" value="1">
+      <span>〜</span>
+      <input id="to" type="number" min="0" step="1" value="1">
+      <label><input id="loop" type="checkbox">繰り返す</label>
+    </div>
+    <label><input id="metro" type="checkbox">メトロノーム</label>
+  </div>
+  <div class="row" id="partsRow" hidden></div>
+  <div id="status"></div>
+</div>
+<div id="empty">
+  「楽譜を開く」を押して、「ファイル」アプリから MusicXML（.musicxml / .xml / .mxl）を選んでください。<br>
+  楽譜はこの iPad の中で読むだけで、どこにも送りません。<br>
+  音が出ないときは、iPad の消音（コントロールセンターのベル）を切ってください。
+</div>
+<div id="score"></div>
+
+<script src="vendor/opensheetmusicdisplay.min.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const SAMPLE_BASE = "https://cdn.jsdelivr.net/gh/gleitz/midi-js-soundfonts@gh-pages/FluidR3_GM/";
+const INSTR = { violin: "violin-mp3", piano: "acoustic_grand_piano-mp3" };
+const NAMES = ["C","Db","D","Eb","E","F","Gb","G","Ab","A","Bb","B"];
+const DEFAULT_BPM = 80;
+const LOOKAHEAD = 0.25;
+
+let osmd = null;
+let actx = null, master = null;
+let instrument = "violin";
+const bufCache = new Map();
+
+// 楽譜から作る時間表
+let steps = [];      // {q, bpm, mIdx}  q: 4分音符単位（反復を展開した通し位置）
+let notes = [];      // {q, lenQ, midi, part}
+let occ = [];        // 小節の出現 {num, q, durQ, num_, den, step}
+let endQAll = 0;
+let scoreBpm = DEFAULT_BPM, scoreHasBpm = false;
+let partNames = [], partOn = [];
+let cursorStep = 0;  // カーソルが今いる step
+
+// 再生状態
+let playing = false, timer = null, wakeLock = null;
+let play = null;     // {startQ,endQ,startStep,endStep,t0,ratio,ni,ci,k,clicks,evNotes,lenSec,sources:Set}
+let pausedStep = null;
+
+function setStatus(msg, err) { const s = $("status"); s.textContent = msg || ""; s.className = err ? "err" : ""; }
+
+// ---------- 音 ----------
+function ensureAudio() {
+  if (!actx) {
+    try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (e) {}
+    actx = new (window.AudioContext || window.webkitAudioContext)();
+    master = actx.createGain(); master.gain.value = 0.8; master.connect(actx.destination);
+  }
+  if (actx.state !== "running") actx.resume();
+}
+function sampleName(m) { return NAMES[m % 12] + (Math.floor(m / 12) - 1); }
+function loadSample(inst, midi) {
+  const m = Math.min(108, Math.max(21, midi));
+  const key = inst + ":" + m;
+  if (!bufCache.has(key)) {
+    const p = fetch(SAMPLE_BASE + INSTR[inst] + "/" + sampleName(m) + ".mp3")
+      .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer(); })
+      .then(ab => new Promise((ok, ng) => actx.decodeAudioData(ab, ok, ng)))
+      .then(buf => ({ buf, shift: midi - m }));
+    p.catch(() => bufCache.delete(key));
+    bufCache.set(key, p);
+  }
+  return bufCache.get(key);
+}
+async function loadSamplesFor(midis) {
+  const list = [...new Set(midis)];
+  let done = 0;
+  setStatus(`音源を読み込み中… 0/${list.length}`);
+  await Promise.all(list.map(m => loadSample(instrument, m).then(() => {
+    done++; setStatus(`音源を読み込み中… ${done}/${list.length}`);
+  })));
+  setStatus("");
+}
+function playNote(entry, midi, when, dur) {
+  const src = actx.createBufferSource();
+  src.buffer = entry.buf;
+  if (entry.shift) src.playbackRate.value = Math.pow(2, entry.shift / 12);
+  const g = actx.createGain();
+  const vol = instrument === "violin" ? 0.9 : 0.7;
+  const rel = 0.06;
+  g.gain.setValueAtTime(0, when);
+  g.gain.linearRampToValueAtTime(vol, when + 0.008);
+  g.gain.setValueAtTime(vol, Math.max(when + 0.01, when + dur - rel));
+  g.gain.linearRampToValueAtTime(0, when + dur);
+  src.connect(g).connect(master);
+  src.start(when);
+  src.stop(when + dur + 0.02);
+  play.sources.add(src);
+  src.onended = () => play && play.sources.delete(src);
+}
+function playClick(when, accent) {
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.frequency.value = accent ? 1760 : 1175;
+  g.gain.setValueAtTime(accent ? 0.5 : 0.3, when);
+  g.gain.exponentialRampToValueAtTime(0.001, when + 0.05);
+  o.connect(g).connect(master);
+  o.start(when); o.stop(when + 0.06);
+  play.sources.add(o);
+  o.onended = () => play && play.sources.delete(o);
+}
+
+// ---------- 楽譜の読み込みと時間表 ----------
+async function openFile(file) {
+  stopPlayback(true);
+  setStatus("楽譜を読み込み中…");
+  const host = $("score");
+  try {
+    const fresh = new opensheetmusicdisplay.OpenSheetMusicDisplay(host, {
+      autoResize: true, backend: "svg", useXMLMeasureNumbers: true, drawTitle: true, drawPartNames: true,
+      followCursor: false, cursorsOptions: [{ type: 0, color: "#e0603c", alpha: 0.45, follow: false }],
+    });
+    await fresh.load(file);
+    host.innerHTML = "";
+    fresh.render();
+    osmd = fresh;
+  } catch (e) {
+    console.error(e);
+    setStatus("この楽譜は読み込めませんでした（MusicXML ではないか、ファイルが壊れています）", true);
+    if (osmd) { host.innerHTML = ""; osmd.render(); }
+    return;
+  }
+  $("empty").hidden = true;
+  $("title").textContent = file.name;
+  try { buildTimeline(); }
+  catch (e) { console.error(e); setStatus("楽譜の音の並びを読めませんでした: " + e.message, true); return; }
+  setupControls();
+  osmd.cursor.reset(); osmd.cursor.show(); cursorStep = 0;
+  window.scrollTo(0, 0);
+  setStatus(`読み込みました（${occ.length ? occ[0].num : 0}〜${occ.length ? occ[occ.length - 1].num : 0}小節、${notes.length}音）`);
+}
+
+function buildTimeline() {
+  const sheet = osmd.Sheet;
+  const instruments = sheet.Instruments;
+  partNames = instruments.map((ins, i) => ins.Name || ("パート" + (i + 1)));
+  partOn = instruments.map(() => true);
+  steps = []; notes = []; occ = [];
+  // テンポはメトロノーム記号（数字）だけを使う（"Allegretto" などの文字からの推定は使わない）
+  const UNIT = { whole: 4, half: 2, quarter: 1, eighth: 0.5, "16th": 0.25 };
+  const tempoAt = sheet.SourceMeasures.map(sm => {
+    for (const te of (sm.TempoExpressions || [])) {
+      const t = te.InstantaneousTempo;
+      if (t && t.isMetronomeMark && t.tempoInBpm > 0) {
+        return t.tempoInBpm * (UNIT[t.beatUnit] || 1) * (t.dotted ? 1.5 : 1);
+      }
+    }
+    return 0;
+  });
+  scoreHasBpm = tempoAt.some(x => x > 0);
+  let curBpm = tempoAt.find(x => x > 0) || DEFAULT_BPM;
+  const c = osmd.cursor;
+  c.reset();
+  const it = c.Iterator;
+  let lastMeasure = null, guard = 0;
+  scoreBpm = 0;
+  while (!it.EndReached && guard++ < 200000) {
+    const q = it.CurrentEnrolledTimestamp.RealValue * 4;
+    const m = it.CurrentMeasure;
+    const si = steps.length;
+    const newOcc = m !== lastMeasure || it.JumpOccurred;
+    if (newOcc && tempoAt[it.CurrentMeasureIndex] > 0) curBpm = tempoAt[it.CurrentMeasureIndex];
+    const bpm = curBpm;
+    if (!scoreBpm) scoreBpm = bpm;
+    if (newOcc) {
+      const rel = it.CurrentRelativeInMeasureTimestamp.RealValue * 4;
+      const ts = m.ActiveTimeSignature;
+      occ.push({ num: Number.isFinite(m.MeasureNumberXML) ? m.MeasureNumberXML : m.MeasureNumber, q: q - rel, durQ: m.Duration.RealValue * 4,
+                 tsNum: ts ? ts.Numerator : 4, tsDen: ts ? ts.Denominator : 4, step: si });
+      lastMeasure = m;
+    }
+    steps.push({ q, bpm, occ: occ.length - 1 });
+    for (const ve of it.CurrentVoiceEntries) {
+      if (ve.IsGrace) continue;
+      for (const n of ve.Notes) {
+        if (!n.Pitch || (n.isRest && n.isRest())) continue;
+        if (n.IsCueNote) continue;
+        const tie = n.NoteTie;
+        let lenW = n.Length.RealValue;
+        if (tie) {
+          if (tie.StartNote !== n) continue;
+          lenW = tie.Notes.reduce((s, x) => s + x.Length.RealValue, 0);
+        }
+        const ins = n.ParentStaffEntry.ParentStaff.ParentInstrument;
+        notes.push({ q, lenQ: lenW * 4, midi: n.halfTone + 12, part: Math.max(0, instruments.indexOf(ins)) });
+      }
+    }
+    it.moveToNext();
+  }
+  const lastO = occ[occ.length - 1];
+  endQAll = lastO ? lastO.q + lastO.durQ : 0;
+  if (!scoreBpm) scoreBpm = DEFAULT_BPM;
+}
+
+function setupControls() {
+  $("tempo").value = Math.round(scoreBpm);
+  $("tempoNote").textContent = scoreHasBpm ? `楽譜の指定 ♩=${Math.round(scoreBpm)}` : `楽譜にテンポ指定なし → ♩=${DEFAULT_BPM}`;
+  const nums = occ.map(o => o.num);
+  const minN = Math.min(...nums), maxN = Math.max(...nums);
+  for (const id of ["from", "to"]) { $(id).min = minN; $(id).max = maxN; }
+  $("from").value = minN; $("to").value = maxN;
+  const row = $("partsRow"); row.innerHTML = "";
+  row.hidden = partNames.length < 2;
+  if (partNames.length >= 2) {
+    const s = document.createElement("span"); s.textContent = "鳴らすパート"; row.appendChild(s);
+    partNames.forEach((name, i) => {
+      const lb = document.createElement("label");
+      const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = true;
+      cb.onchange = () => { partOn[i] = cb.checked; restartIfPlaying(); };
+      lb.appendChild(cb); lb.appendChild(document.createTextNode(name));
+      row.appendChild(lb);
+    });
+  }
+  $("play").disabled = false; $("stop").disabled = false;
+}
+
+// 範囲（小節番号）→ step の範囲
+function rangeSteps() {
+  let a = parseInt($("from").value, 10), b = parseInt($("to").value, 10);
+  const nums = occ.map(o => o.num);
+  const minN = Math.min(...nums), maxN = Math.max(...nums);
+  if (isNaN(a)) a = minN; if (isNaN(b)) b = maxN;
+  if (a > b) [a, b] = [b, a];
+  a = Math.max(minN, Math.min(maxN, a)); b = Math.max(minN, Math.min(maxN, b));
+  $("from").value = a; $("to").value = b;
+  let oi = occ.findIndex(o => o.num >= a);
+  if (oi < 0) oi = 0;
+  let oj = oi;
+  while (oj + 1 < occ.length && occ[oj + 1].num >= a && occ[oj + 1].num <= b) oj++;
+  const startStep = occ[oi].step;
+  const endStep = oj + 1 < occ.length ? occ[oj + 1].step : steps.length;
+  const startQ = occ[oi].q;
+  const endQ = oj + 1 < occ.length ? occ[oj + 1].q : endQAll;
+  return { startStep, endStep, startQ, endQ };
+}
+
+// q → 秒（ratio = 指定テンポ / 楽譜の基準テンポ）
+function makeTimeMap(ratio) {
+  const secs = new Array(steps.length);
+  let s = 0;
+  for (let i = 0; i < steps.length; i++) {
+    if (i > 0) s += (steps[i].q - steps[i - 1].q) * 60 / (steps[i - 1].bpm * ratio);
+    secs[i] = s;
+  }
+  const qs = steps.map(x => x.q);
+  return function secAt(q) {
+    let lo = 0, hi = qs.length - 1;
+    if (q <= qs[0]) return secs[0] + (q - qs[0]) * 60 / (steps[0].bpm * ratio);
+    while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (qs[mid] <= q) lo = mid; else hi = mid - 1; }
+    return secs[lo] + (q - qs[lo]) * 60 / (steps[lo].bpm * ratio);
+  };
+}
+
+function buildClicks(startQ, endQ) {
+  const out = [];
+  for (const o of occ) {
+    if (o.q + o.durQ <= startQ + 1e-6 || o.q >= endQ - 1e-6) continue;
+    let beatQ = 4 / o.tsDen, beats = o.tsNum;
+    if (o.tsDen === 8 && o.tsNum % 3 === 0 && o.tsNum > 3) { beatQ = 1.5; beats = o.tsNum / 3; }
+    const nominal = beatQ * beats;
+    const shift = o.durQ - nominal;     // 弱起なら負：小節の終わりに拍をそろえる
+    for (let k = 0; k < beats; k++) {
+      const q = o.q + shift + k * beatQ;
+      if (q < o.q - 1e-6 || q < startQ - 1e-6 || q >= endQ - 1e-6) continue;
+      out.push({ q, accent: k === 0 });
+    }
+  }
+  return out;
+}
+
+// ---------- 再生 ----------
+async function startPlayback(fromStep) {
+  if (!osmd || !steps.length) return;
+  ensureAudio();
+  const r = rangeSteps();
+  let s0 = (fromStep != null && fromStep >= r.startStep && fromStep < r.endStep) ? fromStep : r.startStep;
+  const startQ = steps[s0].q;
+  const ratio = (parseFloat($("tempo").value) || scoreBpm) / scoreBpm;
+  const evNotes = notes.filter(n => partOn[n.part] && n.q >= startQ - 1e-6 && n.q < r.endQ - 1e-6)
+                       .map(n => ({ ...n, lenQ: Math.min(n.lenQ, r.endQ - n.q) }));
+  const loopNotes = notes.filter(n => partOn[n.part] && n.q >= r.startQ - 1e-6 && n.q < r.endQ - 1e-6)
+                         .map(n => ({ ...n, lenQ: Math.min(n.lenQ, r.endQ - n.q) }));
+  const myToken = Symbol();
+  play = { token: myToken, sources: new Set() };
+  setPlayingUI(true);
+  try { await loadSamplesFor(loopNotes.map(n => n.midi)); }
+  catch (e) { setStatus("音源を読み込めません（通信を確認してください）", true); stopPlayback(false); return; }
+  if (!play || play.token !== myToken) return;
+  const secAt = makeTimeMap(ratio);
+  const stepSec = steps.map(x => secAt(x.q));
+  Object.assign(play, {
+    r, ratio, secAt, stepSec, firstQ: startQ,
+    evNotes, loopNotes, clicks: buildClicks(startQ, r.endQ), loopClicks: buildClicks(r.startQ, r.endQ),
+    ni: 0, ci: 0, k: 0,
+    t0: actx.currentTime + 0.12 - secAt(startQ),   // 通し秒 + t0 = actx の時刻
+  });
+  play.passEnd = play.t0 + secAt(r.endQ);
+  for (const n of [...evNotes, ...loopNotes]) n.entry = await loadSample(instrument, n.midi);
+  timer = setInterval(() => { schedule(); follow(); }, 25);
+  schedule();
+  requestWake();
+}
+
+function schedule() {
+  if (!play || !play.evNotes) return;
+  const p = play, horizon = actx.currentTime + LOOKAHEAD;
+  const metro = $("metro").checked;
+  for (;;) {
+    const ns = p.evNotes, cs = p.clicks;
+    while (p.ni < ns.length) {
+      const n = ns[p.ni], t = p.t0 + p.secAt(n.q);
+      if (t > horizon) break;
+      const dur = p.secAt(n.q + n.lenQ) - p.secAt(n.q);
+      if (t >= actx.currentTime - 0.05) playNote(n.entry, n.midi, Math.max(t, actx.currentTime), dur);
+      p.ni++;
+    }
+    while (p.ci < cs.length) {
+      const c = cs[p.ci], t = p.t0 + p.secAt(c.q);
+      if (t > horizon) break;
+      if (metro && t >= actx.currentTime - 0.02) playClick(Math.max(t, actx.currentTime), c.accent);
+      p.ci++;
+    }
+    const passDone = p.ni >= ns.length && p.ci >= cs.length;
+    if (!passDone) break;
+    if ($("loop").checked) {
+      if (p.passEnd > horizon) break;
+      // 次の周回：範囲の頭から
+      const len = p.secAt(p.r.endQ) - p.secAt(p.r.startQ);
+      p.t0 = p.passEnd - p.secAt(p.r.startQ);
+      p.passEnd = p.t0 + p.secAt(p.r.endQ);
+      p.evNotes = p.loopNotes; p.clicks = p.loopClicks; p.ni = 0; p.ci = 0; p.k++;
+      if (len <= 0) break;
+    } else {
+      if (actx.currentTime > p.passEnd + 0.3) { finishPlayback(); }
+      break;
+    }
+  }
+}
+
+function follow() {
+  if (!play || !play.stepSec) return;
+  const p = play, now = actx.currentTime - p.t0;
+  let target = -1;
+  for (let i = p.r.startStep; i < p.r.endStep; i++) {
+    if (p.stepSec[i] <= now + 0.01) target = i; else break;
+  }
+  if (target >= 0 && target !== cursorStep) moveCursorTo(target);
+}
+
+function moveCursorTo(target) {
+  const c = osmd.cursor;
+  if (target < cursorStep || target - cursorStep > 64) { c.reset(); cursorStep = 0; }
+  while (cursorStep < target) {
+    if (target - cursorStep > 1) c.Iterator.moveToNext(); else c.next();
+    cursorStep++;
+  }
+  if (c.Hidden) c.show(); else c.update();
+  const el = c.cursorElement;
+  if (el) {
+    const r = el.getBoundingClientRect();
+    const barH = $("bar").getBoundingClientRect().height;
+    if (r.top < barH + 10 || r.bottom > window.innerHeight - 20) {
+      window.scrollBy({ top: r.top - barH - 40, behavior: "smooth" });
+    }
+  }
+}
+
+function silence() {
+  if (play && play.sources) for (const s of play.sources) { try { s.stop(); } catch (e) {} }
+}
+function stopPlayback(toStart) {
+  clearInterval(timer); timer = null;
+  silence(); play = null;
+  setPlayingUI(false); releaseWake();
+  if (toStart && osmd && steps.length) { pausedStep = null; const r = rangeSteps(); moveCursorTo(r.startStep); }
+}
+function pausePlayback() { pausedStep = cursorStep; stopPlayback(false); }
+function finishPlayback() { pausedStep = null; stopPlayback(false); setStatus("最後まで再生しました"); }
+function restartIfPlaying() { if (playing) { const s = cursorStep; stopPlayback(false); startPlayback(s); } }
+
+function setPlayingUI(on) {
+  playing = on;
+  $("play").textContent = on ? "❚❚ 一時停止" : "▶ 再生";
+}
+
+async function requestWake() {
+  try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); } catch (e) {}
+}
+function releaseWake() { try { wakeLock && wakeLock.release(); } catch (e) {} wakeLock = null; }
+
+// ---------- 操作 ----------
+$("openBtn").onclick = () => { $("file").value = ""; $("file").click(); };
+$("file").onchange = e => { const f = e.target.files[0]; if (f) openFile(f); };
+$("play").onclick = () => {
+  if (playing) { pausePlayback(); return; }
+  setStatus("");
+  startPlayback(pausedStep);
+};
+$("stop").onclick = () => { stopPlayback(true); window.scrollTo({ top: 0 }); };
+function setInstrument(name) {
+  instrument = name;
+  $("vln").classList.toggle("on", name === "violin");
+  $("pno").classList.toggle("on", name === "piano");
+  restartIfPlaying();
+}
+$("vln").onclick = () => setInstrument("violin");
+$("pno").onclick = () => setInstrument("piano");
+function bumpTempo(d) { const t = $("tempo"); t.value = Math.max(20, Math.min(400, (parseInt(t.value, 10) || scoreBpm) + d)); restartIfPlaying(); }
+$("tDown").onclick = () => bumpTempo(-4);
+$("tUp").onclick = () => bumpTempo(4);
+$("tempo").onchange = () => { bumpTempo(0); };
+for (const id of ["from", "to"]) $(id).onchange = () => {
+  if (!osmd) return;
+  pausedStep = null; setStatus("");
+  if (playing) { stopPlayback(false); startPlayback(null); }
+  else { const r = rangeSteps(); moveCursorTo(r.startStep); }
+};
+document.addEventListener("visibilitychange", () => { if (document.hidden && playing) pausePlayback(); });
+</script>
+</body>
+</html>
