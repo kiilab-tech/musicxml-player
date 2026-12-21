@@ -65,6 +65,7 @@
       <label><input id="loop" type="checkbox">繰り返す</label>
     </div>
     <label><input id="metro" type="checkbox">メトロノーム</label>
+    <label><input id="countIn" type="checkbox" checked>始める前に1小節カウント</label>
   </div>
   <div class="row" id="partsRow" hidden></div>
   <div id="status"></div>
@@ -336,7 +337,7 @@ function buildClicks(startQ, endQ) {
 }
 
 // ---------- 再生 ----------
-async function startPlayback(fromStep) {
+async function startPlayback(fromStep, noCount) {
   if (!osmd || !steps.length) return;
   ensureAudio();
   const r = rangeSteps();
@@ -355,14 +356,28 @@ async function startPlayback(fromStep) {
   if (!play || play.token !== myToken) return;
   const secAt = makeTimeMap(ratio);
   const stepSec = steps.map(x => secAt(x.q));
+  for (const n of [...evNotes, ...loopNotes]) n.entry = await loadSample(instrument, n.midi);
+  if (!play || play.token !== myToken) return;
+  // 1小節カウント：始める小節の拍子・テンポで、メトロノームの入／切に関係なく鳴らす
+  let countSec = 0;
+  const begin = actx.currentTime + 0.12;
+  if (!noCount && $("countIn").checked) {
+    const o = occ[steps[s0].occ];
+    let beatQ = 4 / o.tsDen, beats = o.tsNum;
+    if (o.tsDen === 8 && o.tsNum % 3 === 0 && o.tsNum > 3) { beatQ = 1.5; beats = o.tsNum / 3; }
+    const beatSec = beatQ * 60 / (steps[s0].bpm * ratio);
+    for (let k = 0; k < beats; k++) playClick(begin + k * beatSec, k === 0);
+    countSec = beats * beatSec;
+    setStatus(`カウント ${beats}拍`);
+    setTimeout(() => { if (play && play.token === myToken && $("status").textContent.startsWith("カウント")) setStatus(""); }, countSec * 1000 + 150);
+  }
   Object.assign(play, {
     r, ratio, secAt, stepSec, firstQ: startQ,
     evNotes, loopNotes, clicks: buildClicks(startQ, r.endQ), loopClicks: buildClicks(r.startQ, r.endQ),
     ni: 0, ci: 0, k: 0,
-    t0: actx.currentTime + 0.12 - secAt(startQ),   // 通し秒 + t0 = actx の時刻
+    t0: begin + countSec - secAt(startQ),   // 通し秒 + t0 = actx の時刻
   });
   play.passEnd = play.t0 + secAt(r.endQ);
-  for (const n of [...evNotes, ...loopNotes]) n.entry = await loadSample(instrument, n.midi);
   timer = setInterval(() => { schedule(); follow(); }, 25);
   schedule();
   requestWake();
@@ -443,7 +458,7 @@ function stopPlayback(toStart) {
 }
 function pausePlayback() { pausedStep = cursorStep; stopPlayback(false); }
 function finishPlayback() { pausedStep = null; stopPlayback(false); setStatus("最後まで再生しました"); }
-function restartIfPlaying() { if (playing) { const s = cursorStep; stopPlayback(false); startPlayback(s); } }
+function restartIfPlaying() { if (playing) { const s = cursorStep; stopPlayback(false); startPlayback(s, true); } }
 
 function setPlayingUI(on) {
   playing = on;
