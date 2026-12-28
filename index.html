@@ -47,6 +47,7 @@
       <span>音色</span>
       <button id="vln" class="on">バイオリン</button>
       <button id="pno">ピアノ</button>
+      <button id="drm">ドレミ</button>
     </div>
   </div>
   <div class="row">
@@ -73,15 +74,20 @@
 <div id="empty">
   「楽譜を開く」を押して、「ファイル」アプリから MusicXML（.musicxml / .xml / .mxl）を選んでください。<br>
   楽譜はこの iPad の中で読むだけで、どこにも送りません。<br>
-  音が出ないときは、iPad の消音（コントロールセンターのベル）を切ってください。
+  音が出ないときは、iPad の消音（コントロールセンターのベル）を切ってください。<br>
+  音色の「ドレミ」は、音階名（ド、ファシャープ、シフラットなど）をその音の高さで言います。<br>
+  <span class="small">ドレミの声：HTS Voice "Mei"（© 2009-2013 名古屋工業大学、<a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>）を加工</span>
 </div>
 <div id="score"></div>
 
 <script src="vendor/opensheetmusicdisplay.min.js"></script>
+<script src="voice.js"></script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-const SAMPLE_BASE = "https://cdn.jsdelivr.net/gh/gleitz/midi-js-soundfonts@gh-pages/FluidR3_GM/";
+// 先頭から順に試す（jsDelivr は容量制限で 403 を返すことがあるので予備）
+const SAMPLE_BASES = ["https://gleitz.github.io/midi-js-soundfonts/FluidR3_GM/",
+                      "https://cdn.jsdelivr.net/gh/gleitz/midi-js-soundfonts@gh-pages/FluidR3_GM/"];
 const INSTR = { violin: "violin-mp3", piano: "acoustic_grand_piano-mp3" };
 const NAMES = ["C","Db","D","Eb","E","F","Gb","G","Ab","A","Bb","B"];
 const DEFAULT_BPM = 80;
@@ -94,7 +100,7 @@ const bufCache = new Map();
 
 // 楽譜から作る時間表
 let steps = [];      // {q, bpm, mIdx}  q: 4分音符単位（反復を展開した通し位置）
-let notes = [];      // {q, lenQ, midi, part}
+let notes = [];      // {q, lenQ, midi, part, name, say}  name: "F1"=ファシャープ、"B-1"=シフラット
 let occ = [];        // 小節の出現 {num, q, durQ, num_, den, step}
 let endQAll = 0;
 let scoreBpm = DEFAULT_BPM, scoreHasBpm = false;
@@ -118,12 +124,22 @@ function ensureAudio() {
   if (actx.state !== "running") actx.resume();
 }
 function sampleName(m) { return NAMES[m % 12] + (Math.floor(m / 12) - 1); }
+async function fetchSample(path) {
+  let err;
+  for (const base of SAMPLE_BASES) {
+    try {
+      const r = await fetch(base + path);
+      if (r.ok) return await r.arrayBuffer();
+      err = new Error("HTTP " + r.status);
+    } catch (e) { err = e; }
+  }
+  throw err;
+}
 function loadSample(inst, midi) {
   const m = Math.min(108, Math.max(21, midi));
   const key = inst + ":" + m;
   if (!bufCache.has(key)) {
-    const p = fetch(SAMPLE_BASE + INSTR[inst] + "/" + sampleName(m) + ".mp3")
-      .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer(); })
+    const p = fetchSample(INSTR[inst] + "/" + sampleName(m) + ".mp3")
       .then(ab => new Promise((ok, ng) => actx.decodeAudioData(ab, ok, ng)))
       .then(buf => ({ buf, shift: midi - m }));
     p.catch(() => bufCache.delete(key));
@@ -131,22 +147,38 @@ function loadSample(inst, midi) {
   }
   return bufCache.get(key);
 }
-async function loadSamplesFor(midis) {
-  const list = [...new Set(midis)];
+// ドレミの声で言うのは、同じパートで同時に鳴る音のうち一番上の音。下の音はバイオリンで鳴らす
+function usesVoice(n) { return instrument === "doremi" && n.say; }
+function sampleInst() { return instrument === "doremi" ? "violin" : instrument; }
+async function loadSamplesFor(list) {
+  const midis = [...new Set(list.filter(n => !usesVoice(n)).map(n => n.midi))];
+  const jobs = midis.map(m => loadSample(sampleInst(), m));
+  if (list.some(usesVoice)) jobs.push(Doremi.load());
   let done = 0;
-  setStatus(`音源を読み込み中… 0/${list.length}`);
-  await Promise.all(list.map(m => loadSample(instrument, m).then(() => {
-    done++; setStatus(`音源を読み込み中… ${done}/${list.length}`);
+  setStatus(`音源を読み込み中… 0/${jobs.length}`);
+  await Promise.all(jobs.map(j => j.then(() => {
+    done++; setStatus(`音源を読み込み中… ${done}/${jobs.length}`);
   })));
   setStatus("");
+}
+async function entryFor(n, dur, cache) {
+  if (!usesVoice(n)) return loadSample(sampleInst(), n.midi);
+  const key = n.name + ":" + n.midi + ":" + Math.round(dur * 1000);
+  if (!cache.has(key)) {
+    const w = Doremi.render(n.name, n.midi, dur);
+    const buf = actx.createBuffer(1, w.length, Doremi.rate);
+    buf.getChannelData(0).set(w);
+    cache.set(key, { buf, shift: 0, voice: true });
+  }
+  return cache.get(key);
 }
 function playNote(entry, midi, when, dur) {
   const src = actx.createBufferSource();
   src.buffer = entry.buf;
   if (entry.shift) src.playbackRate.value = Math.pow(2, entry.shift / 12);
   const g = actx.createGain();
-  const vol = instrument === "violin" ? 0.9 : 0.7;
-  const rel = 0.06;
+  const vol = entry.voice ? 1 : instrument === "violin" ? 0.9 : instrument === "doremi" ? 0.45 : 0.7;
+  const rel = entry.voice ? 0.015 : 0.06;
   g.gain.setValueAtTime(0, when);
   g.gain.linearRampToValueAtTime(vol, when + 0.008);
   g.gain.setValueAtTime(vol, Math.max(when + 0.01, when + dur - rel));
@@ -250,11 +282,20 @@ function buildTimeline() {
           lenW = tie.Notes.reduce((s, x) => s + x.Length.RealValue, 0);
         }
         const ins = n.ParentStaffEntry.ParentStaff.ParentInstrument;
-        notes.push({ q, lenQ: lenW * 4, midi: n.halfTone + 12, part: Math.max(0, instruments.indexOf(ins)) });
+        const midi = n.halfTone + 12, fund = n.Pitch.FundamentalNote;   // fund: ド=0 レ=2 … シ=11
+        const alter = ((midi - fund) % 12 + 18) % 12 - 6;              // 調号の♯♭も含む
+        const name = "CCDDEFFGGAAB"[fund] + Math.max(-2, Math.min(2, alter));
+        notes.push({ q, lenQ: lenW * 4, midi, name, say: false, part: Math.max(0, instruments.indexOf(ins)) });
       }
     }
     it.moveToNext();
   }
+  const top = new Map();
+  for (const n of notes) {
+    const k = n.part + ":" + n.q, t = top.get(k);
+    if (!t || n.midi > t.midi) top.set(k, n);
+  }
+  for (const n of top.values()) n.say = true;
   const lastO = occ[occ.length - 1];
   endQAll = lastO ? lastO.q + lastO.durQ : 0;
   if (!scoreBpm) scoreBpm = DEFAULT_BPM;
@@ -351,12 +392,13 @@ async function startPlayback(fromStep, noCount) {
   const myToken = Symbol();
   play = { token: myToken, sources: new Set() };
   setPlayingUI(true);
-  try { await loadSamplesFor(loopNotes.map(n => n.midi)); }
+  try { await loadSamplesFor([...evNotes, ...loopNotes]); }
   catch (e) { setStatus("音源を読み込めません（通信を確認してください）", true); stopPlayback(false); return; }
   if (!play || play.token !== myToken) return;
   const secAt = makeTimeMap(ratio);
   const stepSec = steps.map(x => secAt(x.q));
-  for (const n of [...evNotes, ...loopNotes]) n.entry = await loadSample(instrument, n.midi);
+  const voiceCache = new Map();
+  for (const n of [...evNotes, ...loopNotes]) n.entry = await entryFor(n, secAt(n.q + n.lenQ) - secAt(n.q), voiceCache);
   if (!play || play.token !== myToken) return;
   // 1小節カウント：始める小節の拍子・テンポで、メトロノームの入／切に関係なく鳴らす
   let countSec = 0;
@@ -483,10 +525,12 @@ function setInstrument(name) {
   instrument = name;
   $("vln").classList.toggle("on", name === "violin");
   $("pno").classList.toggle("on", name === "piano");
+  $("drm").classList.toggle("on", name === "doremi");
   restartIfPlaying();
 }
 $("vln").onclick = () => setInstrument("violin");
 $("pno").onclick = () => setInstrument("piano");
+$("drm").onclick = () => setInstrument("doremi");
 function bumpTempo(d) { const t = $("tempo"); t.value = Math.max(20, Math.min(400, (parseInt(t.value, 10) || scoreBpm) + d)); restartIfPlaying(); }
 $("tDown").onclick = () => bumpTempo(-4);
 $("tUp").onclick = () => bumpTempo(4);
