@@ -1,0 +1,6 @@
+cat.wav
+元の録音：「Meow of a pleading cat.oga」（外に出たがる猫の鳴き声）の2回目の鳴き声
+作者：Heismark
+利用条件：パブリックドメイン（作者が公開、PD-self）
+入手元：https://commons.wikimedia.org/wiki/File:Meow_of_a_pleading_cat.oga （2026-12-28 取得）
+加工：1回分の切り出し、高さを525Hzにそろえる、音量調整

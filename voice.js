@@ -1,8 +1,9 @@
 "use strict";
-// 音階名の声（voice/doremi.wav）を、指定した高さ・長さに作り直す。
+// 声の素材（voice/ の doremi と cat）を、指定した高さ・長さに作り直す。
 // 素材は一定の高さ（f0）で作ってあるので、1周期ごとの波を切り出して並べ直せば、
 // 声の質を保ったまま高さと長さを変えられる（PSOLA）。
-const Doremi = (() => {
+// grain: 一度に切り出す周期の数。sway: 長い音を伸ばすとき、素材の前後何秒を行き来するか
+function makeVoice(file, grain = 1, sway = 0) {
   let data = null, loading = null;
   const LEVEL = 0.16;
   function parseWav(ab) {
@@ -42,7 +43,7 @@ const Doremi = (() => {
   function load() {
     if (!loading) {
       const get = u => fetch(u).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r; });
-      loading = Promise.all([get("voice/doremi.json").then(r => r.json()), get("voice/doremi.wav").then(r => r.arrayBuffer())])
+      loading = Promise.all([get(`voice/${file}.json`).then(r => r.json()), get(`voice/${file}.wav`).then(r => r.arrayBuffer())])
         .then(([j, w]) => setData(j, w));
       loading.catch(() => { loading = null; });
     }
@@ -52,21 +53,22 @@ const Doremi = (() => {
     const { rate, P0, names } = data, { s, hold, marks } = names[name];
     const N = Math.max(Math.round(dur * rate), 1200), L = s.length;
     const P = rate / (440 * Math.pow(2, (midi - 69) / 12));
-    const out = new Float32Array(N);
+    const out = new Float32Array(N), D = P0 * grain, W = sway * rate;
     let mi = 0;
-    for (let t = 0; t < N; t += P) {
+    for (let t = 0; t < N; t += P * grain) {
       // 長い音は母音で伸ばし、短い音は全体を縮める
       let x;
       if (N <= L) x = t * L / N;
       else if (t < hold) x = t;
-      else if (t < hold + N - L) x = hold;
+      else if (t < hold + N - L) x = hold + (W ? W * Math.sin((t - hold) / W) * Math.min(1, (hold + N - L - t) / W) : 0);
       else x = t - (N - L);
+      while (mi > 0 && Math.abs(marks[mi - 1] - x) < Math.abs(marks[mi] - x)) mi--;
       while (mi + 1 < marks.length && Math.abs(marks[mi + 1] - x) <= Math.abs(marks[mi] - x)) mi++;
-      const c = marks[mi], i0 = Math.max(0, Math.ceil(t - P0)), i1 = Math.min(N - 1, Math.floor(t + P0));
+      const c = marks[mi], i0 = Math.max(0, Math.ceil(t - D)), i1 = Math.min(N - 1, Math.floor(t + D));
       for (let i = i0; i <= i1; i++) {
         const d = i - t, y = c + d, k = Math.floor(y);
         if (k < 0 || k + 1 >= L) continue;
-        out[i] += (0.5 + 0.5 * Math.cos(Math.PI * d / P0)) * (s[k] + (s[k + 1] - s[k]) * (y - k));
+        out[i] += (0.5 + 0.5 * Math.cos(Math.PI * d / D)) * (s[k] + (s[k + 1] - s[k]) * (y - k));
       }
     }
     // どの高さでも同じくらいの大きさにそろえる
@@ -81,5 +83,7 @@ const Doremi = (() => {
     return out;
   }
   return { load, setData, render, get rate() { return data.rate; } };
-})();
-if (typeof module !== "undefined") module.exports = Doremi;
+}
+const Doremi = makeVoice("doremi");
+const Cat = makeVoice("cat", 4, 0.06);
+if (typeof module !== "undefined") module.exports = { Doremi, Cat };

@@ -49,6 +49,7 @@
       <button id="pno">ピアノ</button>
       <button id="drm">ドレミ</button>
       <button id="dog">犬</button>
+      <button id="cat">猫</button>
     </div>
   </div>
   <div class="row">
@@ -77,7 +78,7 @@
   楽譜はこの iPad の中で読むだけで、どこにも送りません。<br>
   音が出ないときは、iPad の消音（コントロールセンターのベル）を切ってください。<br>
   音色の「ドレミ」は、音階名（ド、ファシャープ、シフラットなど）をその音の高さで言います。<br>
-  <span class="small">ドレミの声：HTS Voice "Mei"（© 2009-2013 名古屋工業大学、<a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>）を加工<br>犬の声：ラブラドールの George（録音：Broadbeer、<a href="https://commons.wikimedia.org/wiki/File:George_vuf_1996.ogg">パブリックドメイン</a>）</span>
+  <span class="small">ドレミの声：HTS Voice "Mei"（© 2009-2013 名古屋工業大学、<a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>）を加工<br>犬の声：ラブラドールの George（録音：Broadbeer、<a href="https://commons.wikimedia.org/wiki/File:George_vuf_1996.ogg">パブリックドメイン</a>）<br>猫の声：録音 Heismark（<a href="https://commons.wikimedia.org/wiki/File:Meow_of_a_pleading_cat.oga">パブリックドメイン</a>）</span>
 </div>
 <div id="score"></div>
 
@@ -153,6 +154,9 @@ function usesVoice(n) { return instrument === "doremi" && n.say; }
 // 犬：1回の吠え声の録音を、速さを変えて楽譜の高さに合わせる
 const DOG_HZ = 408;          // 録音の吠え声の中心の高さ
 const DOG_MIN_SEC = 0.2;     // 短い音符でも「ワン」と分かる長さは鳴らす
+// 猫：1回の鳴き声の録音を、音符の長さに合わせて伸び縮みさせ、再生速度で高さを合わせる
+const CAT_MIDI = 69 + 12 * Math.log2(525 / 440);   // 素材の高さ
+const catLen = dur => Math.min(1.2, Math.max(0.3, dur));   // 短すぎ・長すぎると猫に聞こえない
 let dogBuf = null;
 function loadDog() {
   if (!dogBuf) {
@@ -166,9 +170,10 @@ function loadDog() {
 function sampleInst() { return instrument === "doremi" ? "violin" : instrument; }
 async function loadSamplesFor(list) {
   const dog = instrument === "dog";
-  const midis = dog ? [] : [...new Set(list.filter(n => !usesVoice(n)).map(n => n.midi))];
+  const midis = dog || instrument === "cat" ? [] : [...new Set(list.filter(n => !usesVoice(n)).map(n => n.midi))];
   const jobs = midis.map(m => loadSample(sampleInst(), m));
   if (dog) jobs.push(loadDog());
+  if (instrument === "cat") jobs.push(Cat.load());
   if (list.some(usesVoice)) jobs.push(Doremi.load());
   let done = 0;
   setStatus(`音源を読み込み中… 0/${jobs.length}`);
@@ -179,6 +184,16 @@ async function loadSamplesFor(list) {
 }
 async function entryFor(n, dur, cache) {
   if (instrument === "dog") return { buf: await loadDog(), shift: n.midi - 69 - 12 * Math.log2(DOG_HZ / 440), dog: true };
+  if (instrument === "cat") {
+    const len = catLen(dur), shift = n.midi - CAT_MIDI, key = "cat:" + n.midi + ":" + Math.round(len * 1000);
+    if (!cache.has(key)) {
+      const w = Cat.render("cat", CAT_MIDI, len * Math.pow(2, shift / 12));
+      const buf = actx.createBuffer(1, w.length, Cat.rate);
+      buf.getChannelData(0).set(w);
+      cache.set(key, { buf, shift, cat: true });
+    }
+    return cache.get(key);
+  }
   if (!usesVoice(n)) return loadSample(sampleInst(), n.midi);
   const key = n.name + ":" + n.midi + ":" + Math.round(dur * 1000);
   if (!cache.has(key)) {
@@ -191,11 +206,19 @@ async function entryFor(n, dur, cache) {
 }
 function playNote(entry, midi, when, dur) {
   if (entry.dog) dur = Math.max(dur, DOG_MIN_SEC);
+  if (entry.cat) dur = catLen(dur);
   const src = actx.createBufferSource();
   src.buffer = entry.buf;
   if (entry.shift) src.playbackRate.value = Math.pow(2, entry.shift / 12);
+  if (entry.cat) {   // 「ニャー」の抑揚：少し下から入り、終わりで下がる
+    const r = src.playbackRate, v = Math.pow(2, entry.shift / 12), a = Math.min(0.06, dur * 0.2), b = Math.min(0.3, dur * 0.35);
+    r.setValueAtTime(v * Math.pow(2, -2 / 12), when);
+    r.linearRampToValueAtTime(v, when + a);
+    r.setValueAtTime(v, when + dur - b);
+    r.linearRampToValueAtTime(v * Math.pow(2, -3 / 12), when + dur);
+  }
   const g = actx.createGain();
-  const vol = entry.dog ? 0.7 : entry.voice ? 1 : instrument === "violin" ? 0.9 : instrument === "doremi" ? 0.45 : 0.7;
+  const vol = entry.dog ? 0.7 : entry.cat ? 0.9 : entry.voice ? 1 : instrument === "violin" ? 0.9 : instrument === "doremi" ? 0.45 : 0.7;
   const rel = entry.voice ? 0.015 : 0.06;
   g.gain.setValueAtTime(0, when);
   g.gain.linearRampToValueAtTime(vol, when + 0.008);
@@ -545,12 +568,14 @@ function setInstrument(name) {
   $("pno").classList.toggle("on", name === "piano");
   $("drm").classList.toggle("on", name === "doremi");
   $("dog").classList.toggle("on", name === "dog");
+  $("cat").classList.toggle("on", name === "cat");
   restartIfPlaying();
 }
 $("vln").onclick = () => setInstrument("violin");
 $("pno").onclick = () => setInstrument("piano");
 $("drm").onclick = () => setInstrument("doremi");
 $("dog").onclick = () => setInstrument("dog");
+$("cat").onclick = () => setInstrument("cat");
 function bumpTempo(d) { const t = $("tempo"); t.value = Math.max(20, Math.min(400, (parseInt(t.value, 10) || scoreBpm) + d)); restartIfPlaying(); }
 $("tDown").onclick = () => bumpTempo(-4);
 $("tUp").onclick = () => bumpTempo(4);
