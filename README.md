@@ -6,7 +6,7 @@ https://kiilab-tech.github.io/musicxml-player/
 
 - 「楽譜を開く」から .musicxml / .xml / .mxl を選ぶ
 - 鳴っている音符にカーソルが付いて進む。小節をタップするとそこから再生
-- 音色はバイオリン・ピアノ・ドレミ（音階名をその音の高さで言う。シャープ・フラットも言う）・カエルの鳴き声、テンポ変更、小節範囲の繰り返し、メトロノーム、始める前の1小節カウント
+- 音色はバイオリン・ピアノ・ドレミ（音階名をその音の高さで言う。シャープ・フラットも言う）・おどけ声（高い声で意味のない言葉を歌う）、テンポ変更、小節範囲の繰り返し、メトロノーム、始める前の1小節カウント
 - 重音・複数パートも鳴る（パートごとに消音できる）
 
 楽譜ファイルはブラウザの中で読むだけで、どこにも送りません。
@@ -15,4 +15,4 @@ https://kiilab-tech.github.io/musicxml-player/
 
 - 楽譜表示：[OpenSheetMusicDisplay](https://github.com/opensheetmusicdisplay/opensheetmusicdisplay) 1.9.9（BSD-3-Clause、`vendor/OSMD-LICENSE.txt`）
 - 音源：FluidR3 GM（MIT）を [gleitz/midi-js-soundfonts](https://github.com/gleitz/midi-js-soundfonts) から読み込み
-- ドレミの声：HTS Voice "Mei"（Copyright (c) 2009-2013 Nagoya Institute of Technology、[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)、`voice/LICENSE-mei.txt`）から作った音声を加工。作り方は `tools/make_voice.py`
+- ドレミとおどけ声：HTS Voice "Mei"（Copyright (c) 2009-2013 Nagoya Institute of Technology、[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)、`voice/LICENSE-mei.txt`）から作った音声を加工。作り方は `tools/make_voice.py` と `tools/make_odoke.py`
