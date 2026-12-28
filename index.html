@@ -48,7 +48,7 @@
       <button id="vln" class="on">バイオリン</button>
       <button id="pno">ピアノ</button>
       <button id="drm">ドレミ</button>
-      <button id="odk">おどけ声</button>
+      <button id="dog">犬</button>
     </div>
   </div>
   <div class="row">
@@ -77,12 +77,13 @@
   楽譜はこの iPad の中で読むだけで、どこにも送りません。<br>
   音が出ないときは、iPad の消音（コントロールセンターのベル）を切ってください。<br>
   音色の「ドレミ」は、音階名（ド、ファシャープ、シフラットなど）をその音の高さで言います。<br>
-  <span class="small">ドレミ・おどけ声：HTS Voice "Mei"（© 2009-2013 名古屋工業大学、<a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>）を加工</span>
+  <span class="small">ドレミの声：HTS Voice "Mei"（© 2009-2013 名古屋工業大学、<a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>）を加工</span>
 </div>
 <div id="score"></div>
 
 <script src="vendor/opensheetmusicdisplay.min.js"></script>
 <script src="voice.js"></script>
+<script src="dog.js"></script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
@@ -101,7 +102,7 @@ const bufCache = new Map();
 
 // 楽譜から作る時間表
 let steps = [];      // {q, bpm, mIdx}  q: 4分音符単位（反復を展開した通し位置）
-let notes = [];      // {q, lenQ, midi, part, name, say, syl}  name: "F1"=ファシャープ、"B-1"=シフラット
+let notes = [];      // {q, lenQ, midi, part, name, say}  name: "F1"=ファシャープ、"B-1"=シフラット
 let occ = [];        // 小節の出現 {num, q, durQ, num_, den, step}
 let endQAll = 0;
 let scoreBpm = DEFAULT_BPM, scoreHasBpm = false;
@@ -149,12 +150,12 @@ function loadSample(inst, midi) {
   return bufCache.get(key);
 }
 // ドレミの声で言うのは、同じパートで同時に鳴る音のうち一番上の音。下の音はバイオリンで鳴らす
-function usesVoice(n) { return instrument === "odoke" || (instrument === "doremi" && n.say); }
+function usesVoice(n) { return instrument === "dog" || (instrument === "doremi" && n.say); }
 function sampleInst() { return instrument === "doremi" ? "violin" : instrument; }
 async function loadSamplesFor(list) {
   const midis = [...new Set(list.filter(n => !usesVoice(n)).map(n => n.midi))];
   const jobs = midis.map(m => loadSample(sampleInst(), m));
-  if (list.some(usesVoice)) jobs.push((instrument === "odoke" ? Odoke : Doremi).load());
+  if (list.some(usesVoice)) jobs.push((instrument === "dog" ? Dog : Doremi).load());
   let done = 0;
   setStatus(`音源を読み込み中… 0/${jobs.length}`);
   await Promise.all(jobs.map(j => j.then(() => {
@@ -164,7 +165,7 @@ async function loadSamplesFor(list) {
 }
 async function entryFor(n, dur, cache) {
   if (!usesVoice(n)) return loadSample(sampleInst(), n.midi);
-  const [voice, name] = instrument === "odoke" ? [Odoke, n.syl] : [Doremi, n.name];
+  const [voice, name] = instrument === "dog" ? [Dog, "dog"] : [Doremi, n.name];
   const key = name + ":" + n.midi + ":" + Math.round(dur * 1000);
   if (!cache.has(key)) {
     const w = voice.render(name, n.midi, dur);
@@ -298,8 +299,6 @@ function buildTimeline() {
     if (!t || n.midi > t.midi) top.set(k, n);
   }
   for (const n of top.values()) n.say = true;
-  let syl = 0, seed = 7;   // おどけ声の音節（12種類）：同じ音節が続かないように選ぶ。毎回同じ並びになる
-  for (const n of notes) { seed = (seed * 1103515245 + 12345) % 2147483648; syl = (syl + 1 + (seed >> 8) % 11) % 12; n.syl = String(syl); }
   const lastO = occ[occ.length - 1];
   endQAll = lastO ? lastO.q + lastO.durQ : 0;
   if (!scoreBpm) scoreBpm = DEFAULT_BPM;
@@ -530,13 +529,13 @@ function setInstrument(name) {
   $("vln").classList.toggle("on", name === "violin");
   $("pno").classList.toggle("on", name === "piano");
   $("drm").classList.toggle("on", name === "doremi");
-  $("odk").classList.toggle("on", name === "odoke");
+  $("dog").classList.toggle("on", name === "dog");
   restartIfPlaying();
 }
 $("vln").onclick = () => setInstrument("violin");
 $("pno").onclick = () => setInstrument("piano");
 $("drm").onclick = () => setInstrument("doremi");
-$("odk").onclick = () => setInstrument("odoke");
+$("dog").onclick = () => setInstrument("dog");
 function bumpTempo(d) { const t = $("tempo"); t.value = Math.max(20, Math.min(400, (parseInt(t.value, 10) || scoreBpm) + d)); restartIfPlaying(); }
 $("tDown").onclick = () => bumpTempo(-4);
 $("tUp").onclick = () => bumpTempo(4);

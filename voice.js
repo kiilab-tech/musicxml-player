@@ -1,8 +1,8 @@
 "use strict";
-// 声の素材（voice/ の doremi と odoke）を、指定した高さ・長さに作り直す。
+// 音階名の声（voice/doremi.wav）を、指定した高さ・長さに作り直す。
 // 素材は一定の高さ（f0）で作ってあるので、1周期ごとの波を切り出して並べ直せば、
 // 声の質を保ったまま高さと長さを変えられる（PSOLA）。
-function makeVoice(file, bendAt) {   // bendAt(秒, 長さ) → 高さのずらし（半音）
+const Doremi = (() => {
   let data = null, loading = null;
   const LEVEL = 0.16;
   function parseWav(ab) {
@@ -42,7 +42,7 @@ function makeVoice(file, bendAt) {   // bendAt(秒, 長さ) → 高さのずら�
   function load() {
     if (!loading) {
       const get = u => fetch(u).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r; });
-      loading = Promise.all([get(`voice/${file}.json`).then(r => r.json()), get(`voice/${file}.wav`).then(r => r.arrayBuffer())])
+      loading = Promise.all([get("voice/doremi.json").then(r => r.json()), get("voice/doremi.wav").then(r => r.arrayBuffer())])
         .then(([j, w]) => setData(j, w));
       loading.catch(() => { loading = null; });
     }
@@ -54,7 +54,7 @@ function makeVoice(file, bendAt) {   // bendAt(秒, 長さ) → 高さのずら�
     const P = rate / (440 * Math.pow(2, (midi - 69) / 12));
     const out = new Float32Array(N);
     let mi = 0;
-    for (let t = 0; t < N; t += bendAt ? P / Math.pow(2, bendAt(t / rate, N / rate) / 12) : P) {
+    for (let t = 0; t < N; t += P) {
       // 長い音は母音で伸ばし、短い音は全体を縮める
       let x;
       if (N <= L) x = t * L / N;
@@ -81,12 +81,5 @@ function makeVoice(file, bendAt) {   // bendAt(秒, 長さ) → 高さのずら�
     return out;
   }
   return { load, setData, render, get rate() { return data.rate; } };
-}
-const Doremi = makeVoice("doremi");
-// おどけ声：下からすくい上げて入り、長い音は少し揺らす
-const Odoke = makeVoice("odoke", (t, len) => {
-  const s = Math.min(0.07, len * 0.3);
-  if (t < s) return -4 * (1 - t / s);
-  return t > 0.25 ? 0.3 * Math.sin(2 * Math.PI * 6.5 * (t - 0.25)) : 0;
-});
-if (typeof module !== "undefined") module.exports = { Doremi, Odoke };
+})();
+if (typeof module !== "undefined") module.exports = Doremi;
