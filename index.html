@@ -77,13 +77,12 @@
   楽譜はこの iPad の中で読むだけで、どこにも送りません。<br>
   音が出ないときは、iPad の消音（コントロールセンターのベル）を切ってください。<br>
   音色の「ドレミ」は、音階名（ド、ファシャープ、シフラットなど）をその音の高さで言います。<br>
-  <span class="small">ドレミの声：HTS Voice "Mei"（© 2009-2013 名古屋工業大学、<a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>）を加工</span>
+  <span class="small">ドレミの声：HTS Voice "Mei"（© 2009-2013 名古屋工業大学、<a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>）を加工<br>犬の声：ラブラドールの George（録音：Broadbeer、<a href="https://commons.wikimedia.org/wiki/File:George_vuf_1996.ogg">パブリックドメイン</a>）</span>
 </div>
 <div id="score"></div>
 
 <script src="vendor/opensheetmusicdisplay.min.js"></script>
 <script src="voice.js"></script>
-<script src="dog.js"></script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
@@ -150,12 +149,27 @@ function loadSample(inst, midi) {
   return bufCache.get(key);
 }
 // ドレミの声で言うのは、同じパートで同時に鳴る音のうち一番上の音。下の音はバイオリンで鳴らす
-function usesVoice(n) { return instrument === "dog" || (instrument === "doremi" && n.say); }
+function usesVoice(n) { return instrument === "doremi" && n.say; }
+// 犬：1回の吠え声の録音を、速さを変えて楽譜の高さに合わせる
+const DOG_HZ = 408;          // 録音の吠え声の中心の高さ
+const DOG_MIN_SEC = 0.2;     // 短い音符でも「ワン」と分かる長さは鳴らす
+let dogBuf = null;
+function loadDog() {
+  if (!dogBuf) {
+    dogBuf = fetch("voice/dog.wav")
+      .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer(); })
+      .then(ab => new Promise((ok, ng) => actx.decodeAudioData(ab, ok, ng)));
+    dogBuf.catch(() => { dogBuf = null; });
+  }
+  return dogBuf;
+}
 function sampleInst() { return instrument === "doremi" ? "violin" : instrument; }
 async function loadSamplesFor(list) {
-  const midis = [...new Set(list.filter(n => !usesVoice(n)).map(n => n.midi))];
+  const dog = instrument === "dog";
+  const midis = dog ? [] : [...new Set(list.filter(n => !usesVoice(n)).map(n => n.midi))];
   const jobs = midis.map(m => loadSample(sampleInst(), m));
-  if (list.some(usesVoice)) jobs.push((instrument === "dog" ? Dog : Doremi).load());
+  if (dog) jobs.push(loadDog());
+  if (list.some(usesVoice)) jobs.push(Doremi.load());
   let done = 0;
   setStatus(`音源を読み込み中… 0/${jobs.length}`);
   await Promise.all(jobs.map(j => j.then(() => {
@@ -164,23 +178,24 @@ async function loadSamplesFor(list) {
   setStatus("");
 }
 async function entryFor(n, dur, cache) {
+  if (instrument === "dog") return { buf: await loadDog(), shift: n.midi - 69 - 12 * Math.log2(DOG_HZ / 440), dog: true };
   if (!usesVoice(n)) return loadSample(sampleInst(), n.midi);
-  const [voice, name] = instrument === "dog" ? [Dog, "dog"] : [Doremi, n.name];
-  const key = name + ":" + n.midi + ":" + Math.round(dur * 1000);
+  const key = n.name + ":" + n.midi + ":" + Math.round(dur * 1000);
   if (!cache.has(key)) {
-    const w = voice.render(name, n.midi, dur);
-    const buf = actx.createBuffer(1, w.length, voice.rate);
+    const w = Doremi.render(n.name, n.midi, dur);
+    const buf = actx.createBuffer(1, w.length, Doremi.rate);
     buf.getChannelData(0).set(w);
     cache.set(key, { buf, shift: 0, voice: true });
   }
   return cache.get(key);
 }
 function playNote(entry, midi, when, dur) {
+  if (entry.dog) dur = Math.max(dur, DOG_MIN_SEC);
   const src = actx.createBufferSource();
   src.buffer = entry.buf;
   if (entry.shift) src.playbackRate.value = Math.pow(2, entry.shift / 12);
   const g = actx.createGain();
-  const vol = entry.voice ? 1 : instrument === "violin" ? 0.9 : instrument === "doremi" ? 0.45 : 0.7;
+  const vol = entry.dog ? 0.7 : entry.voice ? 1 : instrument === "violin" ? 0.9 : instrument === "doremi" ? 0.45 : 0.7;
   const rel = entry.voice ? 0.015 : 0.06;
   g.gain.setValueAtTime(0, when);
   g.gain.linearRampToValueAtTime(vol, when + 0.008);

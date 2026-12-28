@@ -1,0 +1,6 @@
+dog.wav
+元の録音：「George vuf 1996.ogg」（ラブラドールの George の吠え声、1996年ごろ）
+作者：Broadbeer
+利用条件：パブリックドメイン（作者が公開、PD-self）
+入手元：https://commons.wikimedia.org/wiki/File:George_vuf_1996.ogg （2026-12-28 取得）
+加工：モノラル化、先頭の切り詰め、音量調整

@@ -16,3 +16,4 @@ https://kiilab-tech.github.io/musicxml-player/
 - 楽譜表示：[OpenSheetMusicDisplay](https://github.com/opensheetmusicdisplay/opensheetmusicdisplay) 1.9.9（BSD-3-Clause、`vendor/OSMD-LICENSE.txt`）
 - 音源：FluidR3 GM（MIT）を [gleitz/midi-js-soundfonts](https://github.com/gleitz/midi-js-soundfonts) から読み込み
 - ドレミの声：HTS Voice "Mei"（Copyright (c) 2009-2013 Nagoya Institute of Technology、[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)、`voice/LICENSE-mei.txt`）から作った音声を加工。作り方は `tools/make_voice.py`
+- 犬の声：[George vuf 1996](https://commons.wikimedia.org/wiki/File:George_vuf_1996.ogg)（Broadbeer、パブリックドメイン）を加工。`voice/DOG-SOURCE.txt`
