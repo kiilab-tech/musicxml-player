@@ -48,6 +48,7 @@
       <button id="vln" class="on">バイオリン</button>
       <button id="pno">ピアノ</button>
       <button id="drm">ドレミ</button>
+      <button id="frg">カエル</button>
     </div>
   </div>
   <div class="row">
@@ -82,6 +83,7 @@
 
 <script src="vendor/opensheetmusicdisplay.min.js"></script>
 <script src="voice.js"></script>
+<script src="frog.js"></script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
@@ -151,7 +153,7 @@ function loadSample(inst, midi) {
 function usesVoice(n) { return instrument === "doremi" && n.say; }
 function sampleInst() { return instrument === "doremi" ? "violin" : instrument; }
 async function loadSamplesFor(list) {
-  const midis = [...new Set(list.filter(n => !usesVoice(n)).map(n => n.midi))];
+  const midis = [...new Set(list.filter(n => !usesVoice(n) && instrument !== "frog").map(n => n.midi))];
   const jobs = midis.map(m => loadSample(sampleInst(), m));
   if (list.some(usesVoice)) jobs.push(Doremi.load());
   let done = 0;
@@ -162,11 +164,12 @@ async function loadSamplesFor(list) {
   setStatus("");
 }
 async function entryFor(n, dur, cache) {
-  if (!usesVoice(n)) return loadSample(sampleInst(), n.midi);
-  const key = n.name + ":" + n.midi + ":" + Math.round(dur * 1000);
+  const frog = instrument === "frog";
+  if (!frog && !usesVoice(n)) return loadSample(sampleInst(), n.midi);
+  const key = (frog ? "frog" : n.name) + ":" + n.midi + ":" + Math.round(dur * 1000);
   if (!cache.has(key)) {
-    const w = Doremi.render(n.name, n.midi, dur);
-    const buf = actx.createBuffer(1, w.length, Doremi.rate);
+    const w = frog ? Frog.render(n.midi, dur) : Doremi.render(n.name, n.midi, dur);
+    const buf = actx.createBuffer(1, w.length, frog ? Frog.rate : Doremi.rate);
     buf.getChannelData(0).set(w);
     cache.set(key, { buf, shift: 0, voice: true });
   }
@@ -526,11 +529,13 @@ function setInstrument(name) {
   $("vln").classList.toggle("on", name === "violin");
   $("pno").classList.toggle("on", name === "piano");
   $("drm").classList.toggle("on", name === "doremi");
+  $("frg").classList.toggle("on", name === "frog");
   restartIfPlaying();
 }
 $("vln").onclick = () => setInstrument("violin");
 $("pno").onclick = () => setInstrument("piano");
 $("drm").onclick = () => setInstrument("doremi");
+$("frg").onclick = () => setInstrument("frog");
 function bumpTempo(d) { const t = $("tempo"); t.value = Math.max(20, Math.min(400, (parseInt(t.value, 10) || scoreBpm) + d)); restartIfPlaying(); }
 $("tDown").onclick = () => bumpTempo(-4);
 $("tUp").onclick = () => bumpTempo(4);
